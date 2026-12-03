@@ -83,7 +83,7 @@
   }
   .day-picker-row {
     height: 34px; flex-shrink: 0; align-self: center;
-    width: 100%; max-width: 358px; justify-content: space-between;
+    width: calc(100% - 25px); max-width: 358px; justify-content: space-between;   /* 12.5px extra on each side of the list padding = the first and last S stay 26.5px from the screen edge; only the gaps between the 7 buttons flex */
     display: flex; align-items: center; gap: 4px;
     overflow: hidden;
   }
@@ -177,8 +177,8 @@
   .row--flash-green .sub-meta, .row--flash-red .sub-meta, .row--flash-white .sub-meta { opacity: 0; transition: none; }
   .sub-slot { flex-shrink: 0; position: relative; display: flex; flex-direction: column; gap: 8px; margin: 0 6px; }   /* no box of its own, the Add To Do screen shows through; subtask cards sit 20px from the screen edge (14px list padding + 6px), 8px apart, so the subtask text starts on the same vertical line as the main task text (69px) */
   .sub-empty { text-align: center; font-style: italic; color: #A0A0A0; font-size: 14px; line-height: 18px; padding: 6px 0; }   /* plain text between the tasks, no box */
-  .sub-item { position: relative; display: flex; align-items: center; gap: 12px; height: 61px; flex: none; padding: 0 14px 0 16px; background: #1F1F1F; border: 1px solid rgba(244, 243, 239, 0.3); border-radius: 16px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; }   /* a card like the main screen's tasks */
-  .sub-item.drag { z-index: 3; background: #1F1F1F; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5); }
+  .sub-item { position: relative; display: flex; align-items: center; gap: 12px; height: min(61px, calc(var(--row-h, 68px) - 6px)); flex: none; padding: 0 14px 0 16px; background: #1F1F1F; border: 1px solid rgba(244, 243, 239, 0.3); border-radius: 16px; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; cursor: grab; }   /* a card like the main screen's tasks */
+  .sub-item.drag { z-index: 3; background: #1F1F1F; }   /* no shadow: a dragged main task has none either */
   .sub-tick { position: relative; flex: none; width: 24px; height: 24px; padding: 0; border: none; background: transparent; display: flex; align-items: center; justify-content: center; cursor: pointer; touch-action: none; }   /* a 24px box like History's tick/cross, the 18px circle is drawn inside it */
   .sub-tick::before { content: ""; position: absolute; inset: 3px; border-radius: 50%; border: 1.6px solid #A0A0A0; background: transparent; }
   .sub-tick svg { position: relative; width: 10px; height: 10px; }
@@ -704,6 +704,25 @@
     font-size: 14px; font-weight: 700; padding: 10px 20px; cursor: pointer;
   }
   #instructions-understood-btn:disabled { background: #2A2A2A; color: #6E6E6E; pointer-events: none; }
+  /* ---- Fit every phone width (wide phones look exactly as before) ---- */
+  #task-input { min-width: 0; }   /* the text box may shrink; it used to keep a default width and push the + button out of the bar on narrow phones */
+  header h1 { min-width: 0; white-space: nowrap; font-size: calc(30px * var(--hs, 1)); }
+  #title-date { font-size: calc(15px * var(--hs, 1)); }   /* --hs is set by the script: title and date shrink together, only if needed, so they never reach the icons */
+  /* Task, Notify, Recur: the width follows the screen (85px on wide phones, slimmer on narrow ones) so the group never reaches the pencil. Reset, the pencil and every gap stay fixed. */
+  .choose.has-sub button.ch-sub, .choose.has-sub button.ch-time, .choose.has-sub button.ch-days { width: clamp(46px, calc((100vw - 152px) / 3), 85px); }
+  @media (max-width: 405px) {
+    .choose.has-sub button.ch-sub, .choose.has-sub button.ch-time, .choose.has-sub button.ch-days { font-size: 13px; }
+    .tf { width: 50px; }   /* HH / MM / SS boxes: slimmer only, the 6px gaps and the colon spacing are untouched */
+    .input-bar { height: 48px; }
+  }
+  @media (max-width: 345px) {
+    .choose.has-sub button.ch-sub, .choose.has-sub button.ch-time, .choose.has-sub button.ch-days { font-size: 12px; gap: 4px; }
+  }
+  @media (max-width: 330px) {
+    .choose.has-sub button.ch-sub, .choose.has-sub button.ch-time, .choose.has-sub button.ch-days { font-size: 11px; }
+    .tf { width: 46px; }
+    .day-btn { width: 30px; }
+  }
 </style>
 </head>
 <body>
@@ -2239,6 +2258,23 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   updateTitleDate();
   setInterval(updateTitleDate, 15000);
+  // Header fit: if the title and date do not fit before the icons, they shrink together (never the icons). Does nothing when they already fit.
+  const titleEl = document.getElementById("app-title");
+  function fitTitle() {
+    try {
+      titleEl.style.setProperty("--hs", "1");
+      for (let i = 0; i < 2; i++) {
+        const need = titleEl.scrollWidth, have = titleEl.clientWidth;
+        if (have <= 0 || need <= have) break;
+        const cur = parseFloat(titleEl.style.getPropertyValue("--hs")) || 1;
+        titleEl.style.setProperty("--hs", String(Math.max(0.5, cur * (have / need) * 0.97)));
+      }
+    } catch (e) {}
+  }
+  fitTitle();
+  window.addEventListener("resize", fitTitle);
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitTitle);
+  try { new MutationObserver(fitTitle).observe(titleDateEl, { childList: true, characterData: true, subtree: true }); } catch (e) {}
   // Every 15 seconds: a red loop's notification disappears right after its last reminder has passed (the bell is removed from the card)
   setInterval(() => {
     try {
@@ -3202,7 +3238,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (w) updateLoopBadge(w, task);
     if (w && subSlotEl) showSubSlot(w, subSlotEl, false);
   }
-  // Drag to reorder: hold a subtask, then move it up or down. A quick vertical move scrolls the list instead.
+  // Drag to reorder, same feel as the main tasks: hold a subtask for 0.32s, then move it up or down; the others glide aside. A quick vertical move scrolls the list instead.
   function attachSubDrag(it, task, x) {
     let pid = null, sx = 0, sy = 0, anchorY = 0, timer = null, mode = null, items = [], idx = 0, shift = 0, pitch = 44;
     const clear = () => { if (timer) clearTimeout(timer); timer = null; };
@@ -3217,8 +3253,8 @@ document.addEventListener("DOMContentLoaded", () => {
         idx = items.indexOf(it);
         pitch = items.length > 1 ? (items[items.length - 1].offsetTop - items[0].offsetTop) / (items.length - 1) : it.offsetHeight;
         it.classList.add("drag"); it.style.transition = "none";
-        items.forEach((o) => { if (o !== it) o.style.transition = "transform 0.18s ease"; });
-      }, 300);
+        items.forEach((o) => { if (o !== it) o.style.transition = "transform 0.24s cubic-bezier(0.22, 1, 0.36, 1)"; });   // same glide as the main tasks
+      }, 320);   // same hold time as the main tasks
     });
     it.addEventListener("pointermove", (e) => {
       if (e.pointerId !== pid) return;
@@ -3231,7 +3267,8 @@ document.addEventListener("DOMContentLoaded", () => {
       const lo = -idx, hi = items.length - 1 - idx;
       const clamped = Math.max(lo * pitch, Math.min(hi * pitch, dy));
       it.style.transform = "translateY(" + clamped + "px)";
-      const ns = Math.max(lo, Math.min(hi, Math.round(clamped / pitch)));
+      const raw = dy / pitch, whole = Math.trunc(raw);   // same rule as the main tasks: the others move aside once the card has travelled a full step
+      const ns = Math.max(lo, Math.min(hi, whole + (Math.abs(raw - whole) >= REORDER_THRESHOLD ? Math.sign(raw) : 0)));
       if (ns !== shift) {
         shift = ns;
         items.forEach((o, k) => {
