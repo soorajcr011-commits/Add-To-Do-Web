@@ -868,7 +868,7 @@ document.addEventListener("DOMContentLoaded", () => {
     task.onceDates = dates; task.repeatDays = onceDaysOf(dates) || [false, false, false, false, false, false, false];
     if (task.loopId) { loopTemplates[task.loopId] = tplFromTask(task); saveLoopTemplates(); }
   }
-  function computeOnceDates(days) { const t0 = todayStr(), dow = weekdayForDateStr(t0), out = []; days.forEach((on, i) => { if (on) out.push(addDaysToDateStr(t0, (i - dow + 7) % 7)); }); return out.sort(); }
+  function computeOnceDates(days) { const t0 = todayStr(), dow = weekdayForDateStr(t0), out = []; days.forEach((on, i) => { if (on) out.push(addDaysToDateStr(t0, ((i - dow + 6) % 7) + 1)); }); return out.sort(); }   // red days are always in the future: today's own letter means the same weekday NEXT week (+7)
   // ---- Subtasks, deadline and lock ----
   // task.subtasks = [{ id, text, done, doneOn }]. Subtasks never reach the history, stats or rankings: only the parent task does.
   // Red (deadline) loops keep subtask progress from day to day; green (endless) loops start every recur day with all ticks cleared.
@@ -948,7 +948,8 @@ document.addEventListener("DOMContentLoaded", () => {
   function cancelRem(id) {
     const r = rem[id]; if (!r) return;
     clearTimeout(r.timer);
-    const LN = remLN(); if (LN) LN.cancel({ notifications: [{ id: r.key }] }).catch(() => {});
+    // Only cancel a reminder that has NOT fired yet. Cancelling one whose time has passed would also dismiss the notification that was just shown.
+    const LN = remLN(); if (LN && !(r.at && r.at <= Date.now())) LN.cancel({ notifications: [{ id: r.key }] }).catch(() => {});
     delete rem[id];
   }
   function askNotifyPermission() {
@@ -959,7 +960,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
   function scheduleRem(t, at, sig) {
     const title = (t.icon ? t.icon + " " : "") + t.text, key = remKey(t.id), LN = remLN();
-    const r = rem[t.id] = { sig, key, timer: null };
+    const r = rem[t.id] = { sig, key, timer: null, at };
     if (LN) {
       // Only check (never ask) here: the permission prompt belongs to the Notify tap, not to opening the app or saving.
       LN.checkPermissions().then((p) => {
@@ -1012,7 +1013,7 @@ document.addEventListener("DOMContentLoaded", () => {
     let changed = false;
     Object.keys(remAhead).forEach((k) => {
       if (!wanted[k] || wanted[k].sig !== remAhead[k].sig) {
-        LN.cancel({ notifications: [{ id: remAhead[k].key }] }).catch(() => {});
+        { const firedAt = parseInt(remAhead[k].sig, 10); if (!(firedAt && firedAt <= Date.now())) LN.cancel({ notifications: [{ id: remAhead[k].key }] }).catch(() => {}); }   // a reminder whose time has passed is only forgotten, never cancelled (cancelling would remove the notification that was just shown)
         delete remAhead[k]; changed = true;
       }
     });
@@ -1057,6 +1058,26 @@ document.addEventListener("DOMContentLoaded", () => {
   let activeGestureId = null;
   let historyPanelOpen = false;
   let dashboardOpen = false;
+  // Only one top tab (Instruction, Customize, History, Dashboard) may be open at a time: while one is open, the other tab buttons do nothing.
+  // The open tab is closed only by its own close gesture (or, for Customize, its own button).
+  // The open tab's full-screen overlay closes on pointer-up, and the click that follows can land on the header button underneath it.
+  // So a tab that closed a moment ago still counts as open: that same tap must not open another tab.
+  let lastTabCloseAt = 0;
+  function anyTabOpen() {
+    return historyPanelOpen || dashboardOpen ||
+      emojiCustomize.classList.contains("show") ||
+      instructionsOverlay.classList.contains("show") ||
+      (Date.now() - lastTabCloseAt < 400);
+  }
+  // The tap that closes a tab must do nothing else: for a moment after a tab closes, the touch's follow-up mouse/click events are swallowed
+  // (capture phase), so they cannot press whatever sits under the finger (the text box, the emoji or add button, a header icon, a task).
+  ["mousedown", "mouseup", "click"].forEach((ev) => document.addEventListener(ev, (e) => {
+    if (Date.now() - lastTabCloseAt < 400) { e.preventDefault(); e.stopPropagation(); }
+  }, true));
+  // Safety net: if the text box still got focus from that same tap, drop it again so the keyboard does not open.
+  document.addEventListener("focusin", (e) => {
+    if (Date.now() - lastTabCloseAt < 400 && e.target && e.target.id === "task-input") e.target.blur();
+  }, true);
   let tapTimer = null;
   let tapTaskId = null;
   let openPickerTaskId = null;
@@ -1644,6 +1665,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function closeEmojiCustomize() {
+    lastTabCloseAt = Date.now();
     emojiCustomize.classList.remove("show");
     emojiCustomize.setAttribute("aria-hidden", "true");
     cleanupActiveDrag();
@@ -1964,6 +1986,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (emojiCustomize.classList.contains('show')) {
       closeEmojiCustomize();
     } else {
+      if (anyTabOpen()) return;   // another tab is open: do not switch
       openEmojiCustomize();
     }
   });
@@ -1997,7 +2020,7 @@ document.addEventListener("DOMContentLoaded", () => {
     emojiCustomize.setAttribute("aria-hidden", "false");
   }
 
-  historyBtn.addEventListener('click', () => openHistory());
+  historyBtn.addEventListener('click', () => { if (anyTabOpen()) return; openHistory(); });
   let closeStartX = 0, closeStartY = 0, closeStartTime = 0, closeTracking = false;
   historyOverlay.addEventListener("pointerdown", (e) => {
     // The arrows are the only interactive element inside the panel that
@@ -2030,6 +2053,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function closeHistory() {
+    lastTabCloseAt = Date.now();
     historyOverlay.classList.remove("show");
     historyPanelOpen = false;
   }
@@ -2054,12 +2078,15 @@ document.addEventListener("DOMContentLoaded", () => {
       dayMap[ds] = day;
       last7.push({ day, label: parseDateStr(ds).toLocaleDateString([], { weekday: "short" }), isToday: i === 0 });
     }
-    // the bar chart week is fixed S M T W T F S (Sunday to Saturday) with the date; a day not reached yet stays empty
+    // the bar chart keeps its fixed positions S M T W T F S, but it only shows the last 7 days (today + the 6 before it), like History:
+    // each column holds the most recent day with that weekday inside that window, so nothing resets when a new week starts and a day
+    // is replaced only when it is more than 6 days old. Today's column is highlighted.
     const dow = parseDateStr(today).getDay();
     const weekDays = [];
     for (let k = 0; k < 7; k++) {
-      const ds = addDaysToDateStr(today, k - dow);
-      weekDays.push({ day: k <= dow ? (dayMap[ds] || { t: 0, c: 0 }) : { t: 0, c: 0 }, label: "SMTWTFS"[k] + " " + parseDateStr(ds).getDate(), isToday: k === dow });
+      const back = (dow - k + 7) % 7;   // 0 = today, 1 = yesterday ... 6 = six days ago
+      const ds = addDaysToDateStr(today, -back);
+      weekDays.push({ day: dayMap[ds] || { t: 0, c: 0 }, label: "SMTWTFS"[k] + " " + parseDateStr(ds).getDate(), isToday: back === 0 });
     }
     const dates = Object.keys(dayMap).filter((d) => dayMap[d].t + dayMap[d].c > 0).sort();
     let ticks = 0, crosses = 0;
@@ -2230,10 +2257,11 @@ document.addEventListener("DOMContentLoaded", () => {
     dashboardOpen = true;
   }
   function closeDashboard() {
+    lastTabCloseAt = Date.now();
     dashboardOverlay.classList.remove("show");
     dashboardOpen = false;
   }
-  dashboardBtn.addEventListener("click", () => openDashboard());
+  dashboardBtn.addEventListener("click", () => { if (anyTabOpen()) return; openDashboard(); });
   let dashStartX = 0, dashStartY = 0, dashStartTime = 0, dashTracking = false;
   dashboardOverlay.addEventListener("pointerdown", (e) => { dashStartX = e.clientX; dashStartY = e.clientY; dashStartTime = Date.now(); dashTracking = true; });
   dashboardOverlay.addEventListener("pointerup", (e) => {
@@ -2493,7 +2521,7 @@ document.addEventListener("DOMContentLoaded", () => {
     {
       emoji: "📊",
       heading: "The Dashboard",
-      steps: ["Tap the chart button at the top, the right-most of the four buttons, to open it", "To Do: tasks still left today", "Tick Vs Cross: your total ticks against your total crosses", "Daily Tick and Cross: this week, day by day", "Progressing Task: a donut for each task with subtasks - scroll sideways for more than five", "Scheduled Task: looped tasks you deleted, with the day each one comes back", "Rate, Tick per Cross, Tick per Day and Tick per Week: four small tiles", "Weekly Tick and Cross: a line chart, week by week - scroll left for older weeks", "Mostly Tick Task and Mostly Cross Task: the tasks you tick and cross most often", "Notify and Recur, red: loop-once tasks and notifications on each weekday", "Notify and Recur, green: the same for endless loops"],
+      steps: ["Tap the chart button at the top, the right-most of the four buttons, to open it", "To Do: tasks still left today", "Tick Vs Cross: your total ticks against your total crosses", "Daily Tick and Cross: the last 7 days in fixed S M T W T F S positions, today highlighted - a day is replaced only when it is older than 6 days, like History", "Progressing Task: a donut for each task with subtasks - scroll sideways for more than five", "Scheduled Task: looped tasks you deleted, with the day each one comes back", "Rate, Tick per Cross, Tick per Day and Tick per Week: four small tiles", "Weekly Tick and Cross: a line chart, week by week - scroll left for older weeks", "Mostly Tick Task and Mostly Cross Task: the tasks you tick and cross most often", "Notify and Recur, red: loop-once tasks and notifications on each weekday", "Notify and Recur, green: the same for endless loops"],
       note: "Progressing Task and the Notify and Recur tables count only your current tasks and loops; the other cards count your whole history."
     },
     {
@@ -2517,7 +2545,7 @@ document.addEventListener("DOMContentLoaded", () => {
     {
       emoji: "⏳",
       heading: "Habitual and Critical Deadlines",
-      steps: ["Press and hold a task without moving your finger, then tap Task and add its subtasks - a lock with a number appears on the task", "Press and hold the task again, then tap Recur - a row of day letters opens", "Habitual (green): tap the letters of the days you want - the task comes back on those days and its subtasks start undone each time", "Critical (red): press and hold the last day - every day after today up to it turns red, and the subtasks are spread over those days", "Tap another letter to move the last day forward or back - the red days refill from tomorrow up to it. A day in the middle can't be switched off by itself, and tapping today's letter removes the deadline", "Tap away anywhere else to close the picker and save", "The number on the lock is today's share - finish it and the lock turns into a tick, then swipe the task right"],
+      steps: ["Press and hold a task without moving your finger, then tap Task and add its subtasks - a lock with a number appears on the task", "Press and hold the task again, then tap Recur - a row of day letters opens", "Habitual (green): tap the letters of the days you want - the task comes back on those days and its subtasks start undone each time", "Critical (red): press and hold the last day - every day after today up to it turns red, and the subtasks are spread over those days. Pressing today's own letter means the same day next week", "Tap another letter to move the last day forward or back - the red days refill from tomorrow up to it. A day in the middle can't be switched off by itself, and tapping a red day removes it and every red day after it", "Tap away anywhere else to close the picker and save", "The number on the lock is today's share - finish it and the lock turns into a tick, then swipe the task right"],
       note: "There is no deadline without a subtask. Today is never red, so on the last day the red mark is gone. Finishing early lowers the number for the days after. At midnight a task whose share was met is ticked, otherwise it is crossed."
     },
     {
@@ -2575,6 +2603,7 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function closeInstructions() {
+    lastTabCloseAt = Date.now();
     instructionsOverlay.classList.remove("show");
   }
 
@@ -2591,6 +2620,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.getElementById("instructions-btn").addEventListener("click", () => {
     if (!onboardingSeen) return; // the forced first-time overlay is already up
+    if (anyTabOpen()) return;    // another tab is open: do not switch
     openInstructions(false);
   });
 
@@ -2964,22 +2994,22 @@ document.addEventListener("DOMContentLoaded", () => {
     const todayDow = new Date().getDay(), btns = [];
     const paint = () => btns.forEach((b, k) => { b.classList.toggle("active", !!days[k] && mode !== "once"); b.classList.toggle("once", !!days[k] && mode === "once"); });
     // A deadline only exists for a task WITH subtasks. There the red days always form one solid run counted from today: a hard press or a tap on a day fills
-    // every day from tomorrow up to that day (today is the start, never a red day itself), forward or back, single days in the middle can't be removed,
-    // and tapping today removes the loop. A plain task (no subtasks) has no deadline: a hard press turns only that day red, taps turn other days red,
-    // and a tap on a lit day turns it off. Green (endless) loops always toggle single days.
+    // every day from tomorrow up to that day (today is the start, never a red day itself). Today's own letter is allowed too and means the same weekday
+    // NEXT week, so every day from tomorrow to +7 turns red. Going forward or back is fine, single days in the middle can't be removed,
+    // and tapping a red day removes it and every red day after it (tomorrow's letter = the whole deadline). A plain task (no subtasks) has no deadline: a hard press turns only that day red (today's letter = next week),
+    // taps turn other days red, and a tap on a lit day turns it off. Green (endless) loops always toggle single days.
     const hasSubs = () => !!(task.subtasks && task.subtasks.length);
     const fillFromToday = (i) => { days.fill(false); for (let k = (todayDow + 1) % 7; ; k = (k + 1) % 7) { days[k] = true; if (k === i) break; } };
     const tap = (i) => {
       if (mode === "once" && hasSubs()) {
-        if (i === todayDow) { days.fill(false); mode = null; paint(); return; }   // today removes the whole deadline
+        const pos = (k) => ((k - todayDow + 6) % 7) + 1;   // 1 = tomorrow ... 7 = same weekday next week
+        if (days[i]) { for (let k = 0; k < 7; k++) if (pos(k) >= pos(i)) days[k] = false; if (!days.some(Boolean)) mode = null; paint(); return; }   // tapping a red day removes it and every red day after it
         fillFromToday(i); paint(); return;
       }
-      if (mode === "once" && i === todayDow) return;
       if (!mode) mode = "endless"; days[i] = !days[i]; if (!days.some(Boolean)) mode = null; paint();
     };
     const press = (i) => {
       if (mode) { tap(i); return; }
-      if (i === todayDow) return;   // today is never a red day
       mode = "once"; days.fill(false);
       if (hasSubs()) fillFromToday(i);   // deadline: every day from today up to the pressed day
       else days[i] = true;               // plain task: only the pressed day turns red
@@ -2989,11 +3019,12 @@ document.addEventListener("DOMContentLoaded", () => {
       const btn = document.createElement("button");
       btn.className = "day-btn" + (days[i] ? (mode === "once" ? " once" : " active") : "") + (i === new Date().getDay() ? " today" : "");
       btn.textContent = label;
-      // Small date number (top-left): the next date this weekday falls on, starting from today.
+      // Small date number (top-left): the next FUTURE date this weekday falls on. Today's own letter shows the date 7 days ahead,
+      // because a loop set on today's letter first comes back next week, never today.
       const dd = document.createElement("span");
       dd.className = "dd";
       const now = new Date();
-      dd.textContent = new Date(now.getFullYear(), now.getMonth(), now.getDate() + ((i - now.getDay() + 7) % 7)).getDate();
+      dd.textContent = new Date(now.getFullYear(), now.getMonth(), now.getDate() + (((i - now.getDay() + 6) % 7) + 1)).getDate();
       btn.appendChild(dd);
       btn.setAttribute("type", "button");
       let sx = 0, sy = 0, down = false, fired = false, timer = null;
